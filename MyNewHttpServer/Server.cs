@@ -1,0 +1,175 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Net;
+using System.Net.Mail;
+using System.Text.Json;
+using System.Web;
+
+namespace MyNewHttpServer;
+
+class User
+{
+    public string Login { get; set; } = null!;
+    public string Pwd { get; set; } = null!;
+    public override string ToString()
+    {
+        return $"Login: {Login} Password {Pwd}";
+    }
+}
+
+internal class Server
+{
+    readonly string _HOST = "http://127.0.0.1:8080/";
+    HttpListenerRequest? req;
+
+    
+    readonly string _smtpHost = "sandbox.smtp.mailtrap.io";
+    readonly int _smtpPort = 2525;
+    readonly string _smtpUser = "6a02e10bd7bc6b";
+    readonly string _smtpPassword = "b236e1cda2bcf9"; 
+
+    public async Task RunServer()
+    {
+        HttpListener server = new HttpListener();
+        server.Prefixes.Add(_HOST);
+        server.Start();
+        Console.WriteLine($"Server has been started {_HOST}");
+        while (true)
+        {
+            try
+            {
+                HttpListenerContext ctx = await server.GetContextAsync();
+                req = ctx.Request;
+                HttpListenerResponse res = ctx.Response;
+                if (req.HttpMethod == "GET")
+                {
+                    Console.WriteLine($"Request: {req.Url} {req.HttpMethod} {req.Url?.AbsolutePath}");
+                    string? param = req.Url?.AbsolutePath;
+                    Console.WriteLine(param);
+                    if (param == null)
+                    {
+                        param = "/";
+                    }
+                    if (param == "/")
+                    {
+                        // base url
+                        //query params
+                        var queryString = req.QueryString;
+                        if (queryString != null && queryString.Count != 0)
+                        {
+                            Console.WriteLine($"QUERY PARAMS : {queryString["login"]} {queryString["pwd"]}");
+                        }
+                    }
+                    string page = GetPageName(param);
+
+                    //
+                    string pathTocontent = Path.Combine(AppContext.BaseDirectory, "wwwroot", "pages", page);
+                    string html = await File.ReadAllTextAsync(pathTocontent, req.ContentEncoding);
+                    html = await InsertContent(html);
+                    byte[] bytes = Encoding.UTF8.GetBytes(html);
+                    res.ContentLength64 = bytes.Length;
+                    res.ContentType = "text/html; charset=utf-8";
+                    res.StatusCode = 200;
+                    using (Stream stream = res.OutputStream)
+                    {
+                        stream.Write(bytes, 0, bytes.Length);
+                    }
+                }
+                else if (req.HttpMethod == "POST")
+                {
+                    string body = "";
+                    bool redirected = false;
+                    using (var reader = new StreamReader(req.InputStream, Encoding.UTF8))
+                    {
+                        body = await reader.ReadToEndAsync();
+                        Console.WriteLine($"POST body: {body}");
+                        try
+                        {
+                            string? path = req.Url?.AbsolutePath;
+
+                            if (path == "/register")
+                            {
+                                var formData = HttpUtility.ParseQueryString(body);
+                                string? login = formData["login"];
+                                string? pwd = formData["pwd"];
+                                string? email = formData["email"];
+
+                                Console.WriteLine($"Register: Login={login}, Email={email}");
+
+                                await SendConfirmationEmail(email!, login!);
+
+                                res.Redirect("http://127.0.0.1:8080/success");
+                                redirected = true;
+                            }
+                            else
+                            {
+                                var formData = HttpUtility.ParseQueryString(body);
+                                Console.WriteLine($"Login: {formData["login"]} Password {formData["pwd"]}");
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine(ex.Message);
+                        }
+                    }
+                    if (redirected)
+                    {
+                        res.Close();
+                        continue;
+                    }
+                }
+                res.Close();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(ex.Message);
+            }
+        }
+    }
+
+    private async Task SendConfirmationEmail(string toEmail, string login)
+    {
+        if (string.IsNullOrWhiteSpace(toEmail))
+        {
+            Console.WriteLine("Помилка: email порожній!");
+            return;
+        }
+
+        var message = new MailMessage();
+        message.From = new MailAddress("noreply@travelblog.com");
+        message.To.Add(new MailAddress(toEmail));
+        message.Subject = "Реєстрація успішна";
+        message.Body = $"Вітаємо, {login}!\n\nВи успішно зареєструвались на нашому сайті.";
+        message.IsBodyHtml = false;
+
+        using var client = new SmtpClient(_smtpHost, _smtpPort);
+        client.EnableSsl = true;
+        client.Credentials = new System.Net.NetworkCredential(_smtpUser, _smtpPassword);
+
+        await client.SendMailAsync(message);
+        Console.WriteLine($"Email надіслано на {toEmail}");
+    }
+
+    private async Task<string> InsertContent(string content)
+    {
+        string basePath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "pages");
+        string pathToLayout = Path.Combine(basePath, "layout.html");
+        string layout = await File.ReadAllTextAsync(pathToLayout, Encoding.UTF8);
+        return layout.Replace("{{content}}", content);
+    }
+
+    private string GetPageName(string param)
+    {
+        string result = param switch
+        {
+            "/contacts" => "contacts.html",
+            "/about" => "about.html",
+            "/register" => "register.html",
+            "/success" => "success.html",
+            "/" => "home.html",
+            _ => "notfound.html"
+        };
+        return result;
+    }
+}
